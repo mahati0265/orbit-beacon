@@ -7,15 +7,14 @@
     "start": "node src/index.js",
     "migrate": "node src/migrate.js",
     "test": "node --test",
-    "lint": "echo \"no linter set up yet\""
+    "lint": "node --check src/index.js src/config.js src/db.js src/migrate.js src/redis.js src/utils.js"
   },
   "engines": {
     "node": ">=18"
   },
   "dependencies": {
     "cors": "2.8.5",
-    "express": "4.17.1",
-    "lodash": "4.17.15",
+    "express": "^4.22.3",
     "pg": "8.11.3",
     "redis": "4.6.7"
   }

@@ -4,42 +4,71 @@ const { nextStatus, estimateEta } = require('./process');
 
 const pool = new Pool({
   host: process.env.DB_HOST || 'localhost',
-  port: 5432,
-  user: 'beacon_admin',
-  password: 'Beacon@2024!',
-  database: 'beacon',
+  port: Number(process.env.DB_PORT) || 5432,
+  user: process.env.DB_USER || 'beacon_admin',
+  password: process.env.DB_PASSWORD || '',
+  database: process.env.DB_NAME || 'beacon',
 });
 
 const redis = createClient({ url: process.env.REDIS_URL || 'redis://localhost:6379' });
-redis.on('error', (e) => console.log('redis error', e.message));
+redis.on('error', (e) => console.error('redis error:', e.message));
 
-// keep everything we handled so we can debug later
-const history = [];
+let running = true;
+let processedCount = 0;
 
 async function handle(evt) {
+  if (!evt || !evt.id) return;
+
+  const currentRes = await pool.query('SELECT status FROM orders WHERE id = $1', [evt.id]);
+  if (currentRes.rows.length === 0) {
+    console.warn('order not found, skipping:', evt.id);
+    return;
+  }
+
+  const currentStatus = currentRes.rows[0].status;
+  const updatedStatus = nextStatus(currentStatus);
   const eta = estimateEta(evt.distanceKm || 2);
+
   await pool.query('UPDATE orders SET status = $1, eta_minutes = $2 WHERE id = $3', [
-    nextStatus('placed'),
+    updatedStatus,
     eta,
     evt.id,
   ]);
-  history.push({ evt, at: Date.now(), snapshot: Buffer.alloc(256 * 1024, 'x') });
-  console.log('handled order', evt.id, 'total so far', history.length);
+
+  processedCount += 1;
+  console.log(`handled order #${evt.id}: ${currentStatus} -> ${updatedStatus} (total: ${processedCount})`);
 }
 
 async function main() {
   await redis.connect();
   console.log('worker started');
-  while (true) {
+
+  const shutdown = () => {
+    console.log('Shutting down worker gracefully...');
+    running = false;
+  };
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
+
+  while (running) {
     try {
-      const res = await redis.brPop('order_events', 5);
+      const res = await redis.brPop('order_events', 2);
       if (res) {
         await handle(JSON.parse(res.element));
       }
     } catch (e) {
-      console.log('error:', e.message);
+      if (running) {
+        console.error('worker error:', e.message);
+      }
     }
   }
+
+  await redis.quit();
+  await pool.end();
+  console.log('worker stopped cleanly');
 }
 
-main();
+main().catch((e) => {
+  console.error('Failed to start worker:', e.message);
+  process.exit(1);
+});

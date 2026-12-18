@@ -24,6 +24,7 @@ Postgres needs its tables created first. The SQL files are in `services/api/migr
 
 ## Running parts locally (without Docker)
 
+
 You need Node 18+, Postgres and Redis running on your machine.
 
 ```bash
