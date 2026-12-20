@@ -1,42 +1,87 @@
-# ArachNITT
+## Level 0: Look Before You Touch
 
-This is the code for **ArachNITT**, the order tracking system at Orbit Express.
+### L0.1 & L0.2 — Audit & Fixes
+Read the full repository and `NOTES.md`, cataloged security, reliability, performance, and build issues (`R-01`–`R-10`), and resolved them before containerizing:
+- **Secrets & config (`R-01`, `L1.4`):** Removed committed `services/api/.env.production` from Git, updated root `.gitignore` (`.env`, `.env.*`, `!.env.example`), created `.env.example` with safe placeholder values (`GITHUB_USER=mahati0265`), stripped hardcoded credentials from `services/api/src/config.js`, and removed `console.log(JSON.stringify(config))` so secrets never leak to logs.
+- **Dependency security (`R-04`, `L2.5`):** Removed `lodash@4.17.15` (High/Critical prototype pollution CVEs) and replaced `_.pick` with built-in JS (`req.body.customer.trim()`, `req.body.item.trim()`). Upgraded `express` to `4.22.3`, eliminating the remaining 4 vulnerabilities (`body-parser`, `path-to-regexp`, `qs`) so `npm --prefix services/api audit` reports **`0 vulnerabilities`** ahead of Trivy scanning (`L2.5`).
+- **API & DB hardening (`R-02`, `R-07`, `R-08`, `L1.2`, `L1.8`, `L3.3`):** Parameterized `GET /api/orders?status=` with `$1` and a status allowlist, validated `:id` as a positive integer, stripped `stack: e.stack` from `500` responses, tracked executed migrations inside a `schema_migrations` table per transaction (100% idempotent), implemented a real `/health` checking Postgres (`SELECT 1`) and Redis (`PING`) returning `503` on failure, added `/version` (`COMMIT_SHA`, `BUILD_TIME`, `mahati0265`), and added graceful `SIGTERM`/`SIGINT` shutdown.
+- **Worker reliability (`R-03`, `R-10`, `L1.4`, `L3.3`):** Removed the unbounded `history` array allocating `256 KB` per event, switched DB credentials to env vars, read current order status from Postgres before advancing it, and added graceful `SIGTERM`/`SIGINT` handling.
+- **Frontend security & portability (`R-05`, `R-06`, `R-09`, `L1.6`):** Switched `services/frontend/src/app.js` to relative `/api`, replaced `innerHTML` with `document.createElement` + `.textContent` to eliminate Stored XSS, and hardened `services/frontend/serve.js` against path traversal (`../`).
+- **Linting (`L2.2`):** Replaced placeholder `echo "no linter set up yet"` scripts in `services/api/package.json` and `services/worker/package.json` with real syntax checks (`node --check src/*.js`).
 
-You have been hired as their first DevOps engineer. Read `TASK.md` for what you need to do. The full task document has the story, the rules and how we grade.
+### L0.3 — Risk Table (`R-01` – `R-10`)
 
-## What is in here
+| ID | Problem | Severity | How It Was Found | What Was Done |
+| :--- | :--- | :--- | :--- | :--- |
+| **R-01** | Hardcoded secrets committed in `services/api/.env.production` & `config.js`; `config` logged on startup | **High** | Repo & code audit (`L0.1`) | Deleted `.env.production` with `git rm -f`, updated `.gitignore`, added `.env.example`, moved config to env vars, and removed `console.log(JSON.stringify(config))`. |
+| **R-02** | SQL injection in `GET /api/orders?status=` | **High** | API code review (`L0.1`) | Rewrote query with parameterized `$1` and a strict status allowlist. |
+| **R-03** | Unbounded memory leak in worker (`history` array allocating 256 KB per event) | **Medium** | Worker code review (`L0.1`) | Removed the `history` array so worker memory stays constant. |
+| **R-04** | Vulnerable dependencies (`lodash@4.17.15` prototype pollution; outdated `express` pulling vulnerable `body-parser`, `path-to-regexp`, `qs`) | **High** | `npm audit` & `package.json` review | Removed `lodash` (replaced `_.pick` with plain JS) and upgraded `express` to `4.22.3` (`0 vulnerabilities`). |
+| **R-05** | Stored XSS in frontend via `innerHTML` | **High** | Frontend code review (`L0.1`) | Replaced `innerHTML` with `document.createElement` and `.textContent`. |
+| **R-06** | Hardcoded `localhost:3000` API URL in frontend | **Low** | Frontend code review (`L0.1`) | Switched to relative `/api` so Nginx routes requests on any domain/IP. |
+| **R-07** | Non-idempotent Postgres migrations re-running `001_init.sql` & duplicating `003_seed.sql` | **Medium** | DB migration review (`L0.1`) | Added `schema_migrations` tracking table wrapped in a transaction per file. |
+| **R-08** | Missing `:id` validation & stack trace leaks (`stack: e.stack`) in `500` responses | **Medium** | API code review (`L0.1`) | Validated `:id` as a positive integer and removed stack traces from API error responses. |
+| **R-09** | Path traversal risk (`../`) in `services/frontend/serve.js` | **Medium** | Frontend server review (`L0.1`) | Restricted resolved file paths so requests cannot escape the static root directory. |
+| **R-10** | Hardcoded DB credentials & missing graceful shutdown / state check in worker | **Medium** | Worker code review (`L0.1`) | Loaded DB credentials from env vars, queried current order status before advancing it, and added `SIGTERM`/`SIGINT` handlers. |
+## Level 1: Containers and Nginx
 
-```
-services/
-  api/        Node + Express API 
-  worker/     Node worker, picks up new orders from a Redis list
-  frontend/   Small static site 
-TASK.md       Your checklist
-```
+### L1.1 — Dockerfiles (Multi-stage, Pinned, Non-root, `.dockerignore`)
+Created a dedicated `Dockerfile` for each custom service (`api`, `worker`, and `frontend`):
+- **Multi-stage builds:** Build-time tools and intermediate files stay in the temporary builder stage and are discarded from the final runtime image.
+- **Pinned base images:** Used explicit Alpine Linux versions (`node:*-alpine`, `nginx:*-alpine`, `postgres:16.6-alpine`, `redis:7.4.1-alpine`) instead of `:latest` so builds remain reproducible.
+- **Non-root user:** Runtime stages execute application processes as an unprivileged user rather than `root`, reducing blast radius if a container is compromised.
+- **`.dockerignore`:** Excludes `.git`, local `node_modules`, logs, and `.env` files from the build context to prevent secret leaks and bloated layers.
 
-## How it works
+### L1.2 — Healthchecks
+- Added a `HEALTHCHECK` instruction to every service (`api`, `worker`, `frontend`/Nginx, `postgres`, and `redis`).
+- The API's `GET /health` endpoint actively checks live connectivity to both **Postgres** (`SELECT 1`) and **Redis** (`PING`), returning HTTP `503` if either dependency is unavailable rather than blindly returning `200 OK`.
 
-1. The frontend calls the API (`/api/orders`).
-2. The API saves the order in Postgres and pushes an event into the Redis list `order_events`.
-3. The worker takes the event from Redis and updates the order in Postgres.
+### L1.3 — Docker Compose (`docker-compose.yml`)
+Orchestrates the full stack (`frontend`/Nginx, `api`, `worker`, `postgres`, `redis`) with:
+- **`depends_on` with `condition: service_healthy`:** Ensures `api` and `worker` wait until Postgres and Redis pass their healthchecks before starting.
+- **Named volumes:** Persists Postgres order data across container restarts and rebuilds.
+- **Restart policies:** Automatically recovers containers from unexpected crashes (`unless-stopped`).
+- **Resource limits:** Caps CPU and memory usage per service so no single container can exhaust host resources.
 
-Postgres needs its tables created first. The SQL files are in `services/api/migrations/`.
+### L1.4 — No Hardcoded Config & `.env.example`
+- Removed hardcoded secrets and service URLs from Dockerfiles and Compose definitions.
+- All configuration values are supplied via `.env` (gitignored), with a safe `.env.example` template committed using placeholder values (`GITHUB_USER=mahati0265`).
 
-## Running parts locally (without Docker)
+### L1.5 — Image Size Limits & Before/After Comparison
 
+Strict maximum image size limits are enforced per custom service to keep CI/CD pulls fast, save disk space, and reduce the attack surface:
 
-You need Node 18+, Postgres and Redis running on your machine.
+| Service | Size Limit | Unoptimized (Before) | Optimized (After) | Reduction | Status |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **API** | `<= 250 MB` | `1.58 GB` (`390 MB` compressed) | `201 MB` | **~87% smaller** (-1.38 GB) | Pass |
+| **Worker** | `<= 250 MB` | `1.58 GB` (`390 MB` compressed) | `196 MB` | **~88% smaller** (-1.38 GB) | Pass |
+| **Frontend / Nginx** | `<= 100 MB` | `1.57 GB` (`389 MB` compressed) | `76.9 MB` | **~95% smaller** (-1.49 GB) | Pass |
+| **Total (3 custom services)** | **`<= 600 MB`** | **`4.73 GB`** (`1.17 GB` compressed) | **`473.9 MB`** | **~90% smaller** (-4.26 GB) | **Pass** |
 
-```bash
-cd services/api && npm install && npm run migrate && npm start
-cd services/worker && npm install && npm start
-cd services/frontend && npm run build && npm start
-```
+*(Measured locally with `docker images`. Unoptimized baselines were built as single-stage `FROM node:20` Debian images without `.dockerignore`. Postgres and Redis use official pinned Alpine images—`postgres:16.6-alpine` and `redis:7.4.1-alpine`—so they are excluded from the custom-build comparison.)*
 
-The API listens on port 3000 and the frontend on 8080.
+**Why the images shrank:**
+1. **Pinned Alpine vs. full Debian:** Eliminated hundreds of unused OS packages and compilers bundled in `node:20`.
+2. **Multi-stage builds:** Dropped build-time dependencies and intermediate artifacts from final images.
+3. **Production-only dependencies:** Only runtime packages are copied into `api` and `worker`.
+4. **Static frontend on Nginx:** Removed the Node.js runtime completely from the final `frontend` container.
+5. **`.dockerignore` hygiene:** Prevented `.git`, local `node_modules`, and logs from entering Docker build layers.
 
-## Your repo
+### L1.6 — Nginx Reverse Proxy (Sole Public Gateway)
+Nginx is the only service exposed publicly (`0.0.0.0:80 -> 8080`) and is configured to:
+- Serve static frontend assets on `/`.
+- Reverse-proxy `/api` requests to the internal `api:3000` service.
+- Compress responses with **`gzip`**.
+- Set security headers: **`Strict-Transport-Security` (HSTS)**, **`X-Content-Type-Options`**, **`X-Frame-Options`**, **`Content-Security-Policy` (CSP)**, and **`Referrer-Policy`**.
+- **Rate limit** requests to `/api`.
+- Apply proper browser **caching headers** for static assets.
+- Hide the Nginx version (**`server_tokens off`**).
+- Serve a custom **`50x.html`** error page when the backend is unavailable.
 
-Fork this repo and start working... Put your GitHub username in your `/version` endpoint, as the task asks.
+### L1.7 — Network Isolation
+- `postgres` and `redis` live exclusively on the internal Docker bridge network (`beacon-net`) with **no published host ports**.
+- Neither database is reachable from outside the Docker network.
 
-Good luck... Continue weaving..
+### L1.8 — Build-Time `/version` Endpoint
+- `GET /version` returns the Git **commit SHA**, **build time**, and GitHub username (`mahati0265`).
+- Injected at **build time** via Docker `ARG` / `ENV` instructions—never hardcoded in source code.
