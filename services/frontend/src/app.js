@@ -6,7 +6,7 @@ async function loadOrders() {
     if (!res.ok) return;
     const orders = await res.json();
     const list = document.getElementById('orders');
-    list.innerHTML = '';
+    list.replaceChildren();
 
     orders.forEach((o) => {
       const li = document.createElement('li');
