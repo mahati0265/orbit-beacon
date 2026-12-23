@@ -6,7 +6,7 @@ RUN npm ci --omit=dev
 
 # Stage 2: Minimal non-root runtime
 FROM node:20-alpine3.21
-RUN apk upgrade --no-cache
+RUN apk upgrade --no-cache && npm install -g npm@latest
 WORKDIR /app
 
 ARG GIT_SHA=dev
