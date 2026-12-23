@@ -63,7 +63,7 @@ pipeline {
             -t ${IMAGE_API}:${env.SHORT_SHA} services/api
 
           docker build -t ${IMAGE_WORKER}:${env.SHORT_SHA} services/worker
-          docker build -t ${IMAGE_FRONTEND}:${env.SHORT_SHA} services/frontend
+          docker build -f services/frontend/Dockerfile -t ${IMAGE_FRONTEND}:${env.SHORT_SHA} .
         """
       }
     }
