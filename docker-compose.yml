@@ -39,7 +39,7 @@ services:
         GIT_SHA: ${GIT_SHA:-dev}
         BUILD_TIME: ${BUILD_TIME:-local}
         GITHUB_USER: ${GITHUB_USER:-Lavanyaa-1204}
-    image: ${DOCKER_REGISTRY:-beacon}/beacon-api:${IMAGE_TAG:-latest}
+    image: ghcr.io/mahati0265/orbit-beacon-api:${IMAGE_TAG:-latest}
     restart: unless-stopped
     environment:
       NODE_ENV: production
@@ -63,7 +63,7 @@ services:
   worker:
     build:
       context: ./services/worker
-    image: ${DOCKER_REGISTRY:-beacon}/beacon-worker:${IMAGE_TAG:-latest}
+    image: ghcr.io/mahati0265/orbit-beacon-worker:${IMAGE_TAG:-latest}
     restart: unless-stopped
     environment:
       NODE_ENV: production
@@ -85,7 +85,7 @@ services:
     build:
       context: .
       dockerfile: services/frontend/Dockerfile
-    image: ${DOCKER_REGISTRY:-beacon}/beacon-frontend:${IMAGE_TAG:-latest}
+    image: ghcr.io/mahati0265/orbit-beacon-frontend:${IMAGE_TAG:-latest}
     restart: unless-stopped
     ports:
       - "80:8080"
