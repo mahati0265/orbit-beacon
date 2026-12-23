@@ -1,11 +1,12 @@
 # Stage 1: Install production dependencies
-FROM node:20.18.1-alpine3.20 AS builder
+FROM node:20-alpine3.21 AS builder
 WORKDIR /app
 COPY package*.json ./
 RUN npm ci --omit=dev
 
 # Stage 2: Minimal non-root runtime
-FROM node:20.18.1-alpine3.20
+FROM node:20-alpine3.21
+RUN apk upgrade --no-cache
 WORKDIR /app
 
 ENV NODE_ENV=production
