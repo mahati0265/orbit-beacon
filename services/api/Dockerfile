@@ -6,7 +6,7 @@ RUN npm ci --omit=dev
 
 # Stage 2: Minimal non-root runtime
 FROM node:22-alpine3.21
-RUN apk upgrade --no-cache && npm install -g npm@latest
+RUN apk upgrade --no-cache && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack /usr/local/bin/npm /usr/local/bin/npx /opt/yarn-*
 WORKDIR /app
 
 ARG GIT_SHA=dev
