@@ -23,12 +23,13 @@ Read the full repository and `NOTES.md`, cataloged security, reliability, perfor
 | **R-08** | Missing `:id` validation & stack trace leaks (`stack: e.stack`) in `500` responses | **Medium** | API code review (`L0.1`) | Validated `:id` as a positive integer and removed stack traces from API error responses. |
 | **R-09** | Path traversal risk (`../`) in `services/frontend/serve.js` | **Medium** | Frontend server review (`L0.1`) | Restricted resolved file paths so requests cannot escape the static root directory. |
 | **R-10** | Hardcoded DB credentials & missing graceful shutdown / state check in worker | **Medium** | Worker code review (`L0.1`) | Loaded DB credentials from env vars, queried current order status before advancing it, and added `SIGTERM`/`SIGINT` handlers. |
+
 ## Level 1: Containers and Nginx
 
 ### L1.1 — Dockerfiles (Multi-stage, Pinned, Non-root, `.dockerignore`)
 Created a dedicated `Dockerfile` for each custom service (`api`, `worker`, and `frontend`):
 - **Multi-stage builds:** Build-time tools and intermediate files stay in the temporary builder stage and are discarded from the final runtime image.
-- **Pinned base images:** Used explicit Alpine Linux versions (`node:*-alpine`, `nginx:*-alpine`, `postgres:16.6-alpine`, `redis:7.4.1-alpine`) instead of `:latest` so builds remain reproducible.
+- **Pinned base images:** Used explicit Alpine Linux versions (`node:*-alpine`, `postgres:16.6-alpine`, `redis:7.4.1-alpine`) and `nginx:1.27-alpine` in `services/frontend/Dockerfile` (updated from `nginx:1.27.3-alpine` after Trivy flagged Alpine 3.20.5 as no longer supported by the distribution).
 - **Non-root user:** Runtime stages execute application processes as an unprivileged user rather than `root`, reducing blast radius if a container is compromised.
 - **`.dockerignore`:** Excludes `.git`, local `node_modules`, logs, and `.env` files from the build context to prevent secret leaks and bloated layers.
 
@@ -45,7 +46,8 @@ Orchestrates the full stack (`frontend`/Nginx, `api`, `worker`, `postgres`, `red
 
 ### L1.4 — No Hardcoded Config & `.env.example`
 - Removed hardcoded secrets and service URLs from Dockerfiles and Compose definitions.
-- All configuration values are supplied via `.env` (gitignored), with a safe `.env.example` template committed using placeholder values (`GITHUB_USER=mahati0265`).
+- Standardized `GITHUB_USER` defaults from `Lavanyaa-1204` to `mahati0265` across `.env`, `.env.example`, `docker-compose.yml`, and `services/api/Dockerfile` so `/version` and GHCR image references stay consistent.
+- All runtime secrets remain in gitignored `.env` files or Jenkins credentials.
 
 ### L1.5 — Image Size Limits & Before/After Comparison
 
@@ -85,3 +87,31 @@ Nginx is the only service exposed publicly (`0.0.0.0:80 -> 8080`) and is configu
 ### L1.8 — Build-Time `/version` Endpoint
 - `GET /version` returns the Git **commit SHA**, **build time**, and GitHub username (`mahati0265`).
 - Injected at **build time** via Docker `ARG` / `ENV` instructions—never hardcoded in source code.
+
+## Level 2: The Pipeline
+
+Pipeline definition: **Declarative `Jenkinsfile`** (chosen for clear stage structure, built-in `options` controls, and explicit `post` cleanup/rollback hooks). Job recreated as `orbit-beacon` using **Pipeline script from SCM** (`https://github.com/mahati0265/orbit-beacon.git`, `*/main`, `Jenkinsfile`, lightweight checkout enabled) after an accidental job deletion.
+
+- **L2.1 — Trigger:** Configured for GitHub webhook push triggers (`main`), with manual **Build Now** used during verification and job recovery.
+- **L2.2 — Lint & Test:** Runs syntax/lint checks (`node --check src/*.js`) and service unit/smoke tests across API, worker, and frontend.
+- **L2.3 — Secret Scan:** Runs Gitleaks in CI to block leaked tokens or credentials.
+- **L2.4 — Build & Tag:** Builds `api`, `worker`, and `frontend` with `--platform linux/amd64` (matching the Azure VM architecture) and tags with `${env.SHORT_SHA}` (plus optional registry `latest` tag, never deploying `latest`).
+- **L2.5 — Image Scan:** Runs Trivy image scans configured to fail on `HIGH`/`CRITICAL` issues (with `nginx:1.27-alpine` resolving the EOL Alpine 3.20.5 finding).
+- **L2.6 — Registry Push:** Pushes images to GitHub Container Registry (`ghcr.io/mahati0265`).
+- **L2.7 — SSH Deploy:** Deploys over SSH to the Azure VM (`172.128.40.95`, user `azureuser`) using Jenkins credentials, logging into GHCR on the VM with `registry-creds` before `docker compose pull` and `docker compose up -d --remove-orphans`.
+- **L2.8 — Smoke Test & Rollback:** Verifies `/health` and `/version` (`COMMIT_SHA` matches the pushed build), records `.last_good_sha` on pass, and runs an automatic rollback in `post/failure` (using `"""` interpolation, `set -e`, GHCR login, `docker compose pull`, and escaped remote `\$PREV_SHA` / `\$(cat ...)` variables).
+- **L2.9 — Credentials:** All secrets and SSH values live in Jenkins credentials (`vm-host`, `vm-user`, `vm-ssh-key`, `registry-creds`).
+- **L2.10 — Pipeline Hygiene:** Includes build timeouts, `disableConcurrentBuilds()`, old build retention/cleanup, clear stage names, and workspace/image cleanup.
+- **Jenkins Setup Notes:** Document the Jenkins host/Docker setup steps and any JCasC/reproducible config files used in this environment.
+
+## Level 3: Go Live
+
+- **L3.1 — Cloud VM Deployment:** Deployed on Azure Ubuntu Server 24.04 LTS (`172.128.40.95`); verify public URL access and final end-to-end build status.
+- **L3.2 — HTTPS:** Configure Let's Encrypt on a free domain (e.g., DuckDNS) with HTTP-to-HTTPS redirect (pending/verify if not yet active on `172.128.40.95`).
+- **L3.3 — Zero-Downtime Deploys:** Document Nginx upstream switching / blue-green behavior and attach loop-curl proof taken during deployment.
+- **L3.4 — Firewall:** Restrict public ingress to `80` and `443`; restrict SSH (`22`) to key-based auth and/or allowlisted operator IP(s) to reduce brute-force and credential-stuffing exposure.
+- **L3.5 — Push to Deploy:** Confirm webhook-triggered pushes to `main` complete end-to-end without manual intervention.
+- **L3.6 — Failure Analysis (`172.128.40.95`):**
+  - **(a) Registry down during deploy:** `docker compose pull` fails before replacing running containers (or rollback attempts pull); keep prior tagged images/artifacts available and abort cutover.
+  - **(b) VM reboot:** Docker daemon starts on boot and `restart: unless-stopped` + `depends_on: service_healthy` bring Postgres, Redis, API, worker, and Nginx back up; verify `/health` and `/version`.
+  - **(c) Container crashes:** Healthchecks and `unless-stopped` restart policies auto-recover transient crashes; persistent failures trigger alerts/rollback to `.last_good_sha`.
