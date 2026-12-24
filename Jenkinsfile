@@ -57,13 +57,14 @@ pipeline {
       steps {
         sh """
           docker build \
+            --platform linux/amd64 \
             --build-arg GIT_SHA=${env.SHORT_SHA} \
             --build-arg BUILD_TIME=${env.BUILD_TIME} \
             --build-arg GITHUB_USER=${env.GITHUB_USER} \
             -t ${IMAGE_API}:${env.SHORT_SHA} services/api
 
-          docker build -t ${IMAGE_WORKER}:${env.SHORT_SHA} services/worker
-          docker build -f services/frontend/Dockerfile -t ${IMAGE_FRONTEND}:${env.SHORT_SHA} .
+          docker build --platform linux/amd64 -t ${IMAGE_WORKER}:${env.SHORT_SHA} services/worker
+          docker build --platform linux/amd64 -f services/frontend/Dockerfile -t ${IMAGE_FRONTEND}:${env.SHORT_SHA} .
         """
       }
     }
@@ -102,12 +103,14 @@ pipeline {
       steps {
         withCredentials([
           string(credentialsId: 'vm-host', variable: 'VM_HOST'),
-          string(credentialsId: 'vm-user', variable: 'VM_USER')
+          string(credentialsId: 'vm-user', variable: 'VM_USER'),
+          usernamePassword(credentialsId: 'registry-creds', usernameVariable: 'REG_USER', passwordVariable: 'REG_PASS')
         ]) {
           sshagent(credentials: ['vm-ssh-key']) {
             sh """
               ssh -o StrictHostKeyChecking=no \$VM_USER@\$VM_HOST '
                 set -e
+                echo "${REG_PASS}" | docker login ${REGISTRY} -u "${REG_USER}" --password-stdin
                 cd ~/orbit-beacon
                 git pull origin main
                 export IMAGE_TAG=${env.SHORT_SHA}
@@ -151,22 +154,26 @@ pipeline {
         echo "Pipeline failed! Attempting rollback to last known good SHA..."
         withCredentials([
           string(credentialsId: 'vm-host', variable: 'VM_HOST'),
-          string(credentialsId: 'vm-user', variable: 'VM_USER')
+          string(credentialsId: 'vm-user', variable: 'VM_USER'),
+          usernamePassword(credentialsId: 'registry-creds', usernameVariable: 'REG_USER', passwordVariable: 'REG_PASS')
         ]) {
           sshagent(credentials: ['vm-ssh-key']) {
-            sh '''
-              ssh -o StrictHostKeyChecking=no $VM_USER@$VM_HOST '
+            sh """
+              ssh -o StrictHostKeyChecking=no \$VM_USER@\$VM_HOST '
+                set -e
+                echo "${REG_PASS}" | docker login ${REGISTRY} -u "${REG_USER}" --password-stdin
                 if [ -f ~/orbit-beacon/.last_good_sha ]; then
-                  PREV_SHA=$(cat ~/orbit-beacon/.last_good_sha)
-                  echo "Rolling back to $PREV_SHA..."
+                  PREV_SHA=\$(cat ~/orbit-beacon/.last_good_sha)
+                  echo "Rolling back to \$PREV_SHA..."
                   cd ~/orbit-beacon
-                  export IMAGE_TAG=$PREV_SHA
+                  export IMAGE_TAG=\$PREV_SHA
+                  docker compose pull
                   docker compose up -d --remove-orphans
                 else
                   echo "No .last_good_sha found — skipping rollback."
                 fi
               '
-            '''
+            """
           }
         }
       }

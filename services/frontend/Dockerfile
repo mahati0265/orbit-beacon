@@ -7,7 +7,7 @@ COPY services/frontend/src ./src
 RUN node build.js
 
 # Stage 2: Non-root Nginx serving static assets & reverse proxying API
-FROM nginx:1.27.3-alpine
+FROM nginx:1.27-alpine
 RUN apk upgrade --no-cache
 COPY nginx/nginx.conf /etc/nginx/nginx.conf
 COPY --from=builder --chown=nginx:nginx /app/dist /usr/share/nginx/html

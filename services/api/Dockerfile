@@ -11,7 +11,7 @@ WORKDIR /app
 
 ARG GIT_SHA=dev
 ARG BUILD_TIME=unknown
-ARG GITHUB_USER=Lavanyaa-1204
+ARG GITHUB_USER=mahati0265
 
 ENV NODE_ENV=production \
     PORT=3000 \
