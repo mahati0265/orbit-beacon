@@ -106,12 +106,52 @@ Pipeline definition: **Declarative `Jenkinsfile`** (chosen for clear stage struc
 
 ## Level 3: Go Live
 
-- **L3.1 — Cloud VM Deployment:** Deployed on Azure Ubuntu Server 24.04 LTS (`172.128.40.95`); verify public URL access and final end-to-end build status.
-- **L3.2 — HTTPS:** Configure Let's Encrypt on a free domain (e.g., DuckDNS) with HTTP-to-HTTPS redirect (pending/verify if not yet active on `172.128.40.95`).
-- **L3.3 — Zero-Downtime Deploys:** Document Nginx upstream switching / blue-green behavior and attach loop-curl proof taken during deployment.
-- **L3.4 — Firewall:** Restrict public ingress to `80` and `443`; restrict SSH (`22`) to key-based auth and/or allowlisted operator IP(s) to reduce brute-force and credential-stuffing exposure.
-- **L3.5 — Push to Deploy:** Confirm webhook-triggered pushes to `main` complete end-to-end without manual intervention.
-- **L3.6 — Failure Analysis (`172.128.40.95`):**
-  - **(a) Registry down during deploy:** `docker compose pull` fails before replacing running containers (or rollback attempts pull); keep prior tagged images/artifacts available and abort cutover.
-  - **(b) VM reboot:** Docker daemon starts on boot and `restart: unless-stopped` + `depends_on: service_healthy` bring Postgres, Redis, API, worker, and Nginx back up; verify `/health` and `/version`.
-  - **(c) Container crashes:** Healthchecks and `unless-stopped` restart policies auto-recover transient crashes; persistent failures trigger alerts/rollback to `.last_good_sha`.
+**Status: not yet verified live.** A public IP in earlier notes and a pipeline deploy stage do not prove a reachable service. The current Compose file publishes HTTP only (`80:8080`), and its single API container is replaced in place, so it does not currently provide HTTPS or zero-downtime deployment. Record the URL, date, and command output below after each step succeeds.
+
+### L3.1 — Public URL
+
+- Target VM/provider: **to confirm**
+- Public IPv4: **to verify from the VM provider**
+- DNS name: **to choose/configure**
+- Proof: `curl -fsS https://<domain>/health` and `curl -fsS https://<domain>/version`
+
+Point the DNS A record at the VM's public IPv4, then verify it resolves from outside the VM before requesting a certificate. Do not record a private address or an unverified address here.
+
+### L3.2 — HTTPS
+
+Use a real DNS name and a Let's Encrypt certificate. The certificate must be renewed automatically and the renewal path must be tested. Nginx needs a TLS listener on `443`, a redirect from `80` to HTTPS, and read-only access to the certificate and private key. Do not enable HSTS until HTTPS works, because browsers can then refuse HTTP access. Add the final certificate issuer/expiry and renewal test output as proof.
+
+### L3.3 — Zero-downtime deploy
+
+**Not implemented.** `docker compose up -d` on the current single `api` service can interrupt requests during replacement; documenting upstream switching alone would not make it zero-downtime. Before claiming this item, implement and exercise a blue/green API cutover: start the inactive API slot with the new immutable image tag, wait for its health check, switch Nginx to that slot and reload Nginx, smoke-test `/health` and `/version`, then retain the old slot for rollback. Keep database migrations backward-compatible across both API versions. Capture repeated external requests during a deployment and show that they all succeed.
+
+### L3.4 — Firewall
+
+Allow inbound TCP `80` and `443` from the internet. Allow SSH (`22`) only from the operator's current public IP when the provider firewall supports source restrictions, and use key authentication. Keep database and Redis ports closed to the public internet; Compose must not publish `5432` or `6379`. Apply equivalent rules in the cloud firewall/security list and the VM firewall, then capture the effective rules as proof.
+
+### L3.5 — Push to deploy
+
+**Not yet proven.** After L3.1–L3.4 are ready, push a harmless change to the configured branch. Save the webhook delivery result, Jenkins build URL/result, deployed `/version` response, and deployment timestamp. A manual Jenkins run is not proof of webhook-triggered deployment.
+
+### L3.6 — Failure drills
+
+Run these on the live deployment only after backups and a recovery path are confirmed. Record the UTC time, action, observed behavior, recovery, and proof for each drill.
+
+| Drill | Procedure | Expected result | Evidence to capture |
+| --- | --- | --- | --- |
+| Registry unavailable | Make the registry unreachable for a controlled deployment attempt. | Pull fails before cutover; existing healthy service remains available. | Jenkins failure log and successful requests to the previous version. |
+| VM reboot | Reboot the VM during a maintenance window. | Docker and Compose restart services; health checks recover and persistent DB data remains. | Provider reboot event, `docker compose ps`, `/health`, and `/version`. |
+| API container crash | Stop the active API container during a controlled window. | Requests may fail until recovery unless the blue/green design keeps the other slot serving; document actual behavior and recovery time. | Container events, request loop output, and post-recovery endpoints. |
+
+Do not describe automatic rollback as an implemented fact until a failed smoke test has demonstrated it. Compose health checks report status; they do not themselves restart an unhealthy process or trigger Jenkins rollback.
+
+### Phase 3 proof log
+
+| Checklist ID | Status | Proof / date |
+| --- | --- | --- |
+| L3.1 | Pending | Public URL and external curl output |
+| L3.2 | Pending | Certificate details and renewal test |
+| L3.3 | Pending | Blue/green implementation and request-loop deployment capture |
+| L3.4 | Pending | Provider and host firewall rules |
+| L3.5 | Pending | Webhook delivery and successful Jenkins deployment |
+| L3.6 | Pending | Completed failure drill records |

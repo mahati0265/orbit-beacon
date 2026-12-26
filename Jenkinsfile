@@ -37,8 +37,8 @@ pipeline {
         sh '''
           node --check services/api/src/*.js
           node --check services/worker/src/*.js
-          node --test services/api/test/api.test.js
-          node --test services/worker/test/worker.test.js
+          node --test services/api/test/*.js
+          node --test services/worker/test/*.js
           node --test services/frontend/test/frontend.test.js
         '''
       }
@@ -152,29 +152,33 @@ pipeline {
     failure {                                             // L2.8: Auto-rollback on failure
       script {
         echo "Pipeline failed! Attempting rollback to last known good SHA..."
-        withCredentials([
-          string(credentialsId: 'vm-host', variable: 'VM_HOST'),
-          string(credentialsId: 'vm-user', variable: 'VM_USER'),
-          usernamePassword(credentialsId: 'registry-creds', usernameVariable: 'REG_USER', passwordVariable: 'REG_PASS')
-        ]) {
-          sshagent(credentials: ['vm-ssh-key']) {
-            sh """
-              ssh -o StrictHostKeyChecking=no \$VM_USER@\$VM_HOST '
-                set -e
-                echo "${REG_PASS}" | docker login ${REGISTRY} -u "${REG_USER}" --password-stdin
-                if [ -f ~/orbit-beacon/.last_good_sha ]; then
-                  PREV_SHA=\$(cat ~/orbit-beacon/.last_good_sha)
-                  echo "Rolling back to \$PREV_SHA..."
-                  cd ~/orbit-beacon
-                  export IMAGE_TAG=\$PREV_SHA
-                  docker compose pull
-                  docker compose up -d --remove-orphans
-                else
-                  echo "No .last_good_sha found — skipping rollback."
-                fi
-              '
-            """
+        try {
+          withCredentials([
+            string(credentialsId: 'vm-host', variable: 'VM_HOST'),
+            string(credentialsId: 'vm-user', variable: 'VM_USER'),
+            usernamePassword(credentialsId: 'registry-creds', usernameVariable: 'REG_USER', passwordVariable: 'REG_PASS')
+          ]) {
+            sshagent(credentials: ['vm-ssh-key']) {
+              sh """
+                ssh -o StrictHostKeyChecking=no \$VM_USER@\$VM_HOST '
+                  set -e
+                  echo "${REG_PASS}" | docker login ${REGISTRY} -u "${REG_USER}" --password-stdin
+                  if [ -f ~/orbit-beacon/.last_good_sha ]; then
+                    PREV_SHA=\$(cat ~/orbit-beacon/.last_good_sha)
+                    echo "Rolling back to \$PREV_SHA..."
+                    cd ~/orbit-beacon
+                    export IMAGE_TAG=\$PREV_SHA
+                    docker compose pull
+                    docker compose up -d --remove-orphans
+                  else
+                    echo "No .last_good_sha found — skipping rollback."
+                  fi
+                '
+              """
+            }
           }
+        } catch (e) {
+          echo "Rollback skipped (credentials unavailable or rollback failed): ${e.getMessage()}"
         }
       }
     }
