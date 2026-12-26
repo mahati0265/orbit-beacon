@@ -1,57 +1,46 @@
 services:
   postgres:
     image: postgres:16.6-alpine
-    restart: unless-stopped
     environment:
-      POSTGRES_USER: ${DB_USER}
-      POSTGRES_PASSWORD: ${DB_PASSWORD}
-      POSTGRES_DB: ${DB_NAME}
+      POSTGRES_USER: beacon
+      POSTGRES_PASSWORD: beacon
+      POSTGRES_DB: beacon
     volumes:
       - pgdata:/var/lib/postgresql/data
     networks:
       - beacon-net
+    restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${DB_USER} -d ${DB_NAME}"]
+      test: ["CMD-SHELL", "pg_isready -U beacon"]
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 10s
 
   redis:
     image: redis:7.4.1-alpine
-    restart: unless-stopped
-    command: ["redis-server", "--appendonly", "yes"]
     volumes:
       - redisdata:/data
     networks:
       - beacon-net
+    restart: unless-stopped
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 5s
 
   api:
     build:
       context: ./services/api
-      args:
-        GIT_SHA: ${GIT_SHA:-dev}
-        BUILD_TIME: ${BUILD_TIME:-local}
-        GITHUB_USER: ${GITHUB_USER:-mahati0265}
-    image: ghcr.io/mahati0265/orbit-beacon-api:${IMAGE_TAG}
-    restart: unless-stopped
+      dockerfile: Dockerfile
     environment:
-      NODE_ENV: production
-      PORT: 3000
+      DATABASE_URL: postgres://beacon:beacon@postgres:5432/beacon
       DB_HOST: postgres
       DB_PORT: 5432
-      DB_USER: ${DB_USER}
-      DB_PASSWORD: ${DB_PASSWORD}
-      DB_NAME: ${DB_NAME}
+      DB_USER: beacon
+      DB_PASSWORD: beacon
+      DB_NAME: beacon
       REDIS_URL: redis://redis:6379
-      JWT_SECRET: ${JWT_SECRET}
-      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost}
     depends_on:
       postgres:
         condition: service_healthy
@@ -59,19 +48,24 @@ services:
         condition: service_healthy
     networks:
       - beacon-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:3000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
 
   worker:
     build:
       context: ./services/worker
-    image: ghcr.io/mahati0265/orbit-beacon-worker:${IMAGE_TAG}
-    restart: unless-stopped
+      dockerfile: Dockerfile
     environment:
-      NODE_ENV: production
+      DATABASE_URL: postgres://beacon:beacon@postgres:5432/beacon
       DB_HOST: postgres
       DB_PORT: 5432
-      DB_USER: ${DB_USER}
-      DB_PASSWORD: ${DB_PASSWORD}
-      DB_NAME: ${DB_NAME}
+      DB_USER: beacon
+      DB_PASSWORD: beacon
+      DB_NAME: beacon
       REDIS_URL: redis://redis:6379
     depends_on:
       postgres:
@@ -80,20 +74,28 @@ services:
         condition: service_healthy
     networks:
       - beacon-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
 
   nginx:
     build:
       context: .
       dockerfile: services/frontend/Dockerfile
-    image: ghcr.io/mahati0265/orbit-beacon-frontend:${IMAGE_TAG}
-    restart: unless-stopped
     ports:
       - "80:8080"
+      - "443:443"
+    volumes:
+      - /etc/letsencrypt:/etc/letsencrypt:ro
     depends_on:
       api:
         condition: service_healthy
     networks:
       - beacon-net
+    restart: unless-stopped
 
 volumes:
   pgdata:
